@@ -1,175 +1,178 @@
 from __future__ import annotations
-
-from typing import Dict, List
-
+from typing import Any, Dict, List, Optional
+import re
+import requests
 import streamlit as st
-from st_app.utils.profile_state import _ensure_list
 
+GITHUB_RE = re.compile(r"https?://(?:www\.)?github\.com/([^/]+)/([^/]+)")
 
-COLS = ["title", "desc", "url"]
-EMPTY: Dict[str, str] = {k: "" for k in COLS}
-
-STATE_KEY = "projects_items"
-
-def _coerce_in(value) -> List[Dict[str, str]]:
-    """
-    Normalize incoming profile['projects'] data to a list of dictionaries.
-
-    Args:
-        value: Incoming projects data from the profile.
-
-    Returns:
-        List[Dict[str, str]]: A list of normalized project entries.
-    """
-    if not value:
-        return [EMPTY.copy()]
-    if isinstance(value, list) and value and isinstance(value[0], dict):
-        return [{k: (row.get(k) or "").strip() for k in COLS} for row in value]
-    if isinstance(value, list) and value and isinstance(value[0], (list, tuple)):
-        # Legacy [[title, desc, url], ...]
-        out = []
-        for row in value:
-            t, d, u = (list(row) + ["", "", ""])[:3]
-            out.append({
-                "title": str(t or "").strip(),
-                "desc": str(d or "").strip(),
-                "url": str(u or "").strip(),
+def _ensure_projects(profile: Dict[str, Any]) -> List[Dict[str, Any]]:
+    projects = profile.get("projects")
+    if not isinstance(projects, list):
+        projects = []
+    norm: List[Dict[str, Any]] = []
+    for p in projects:
+        if isinstance(p, dict):
+            norm.append({
+                "title": p.get("title", "") or "",
+                "description": p.get("description", "") or "",
+                "url": p.get("url", "") or "",
             })
-        return out
-    return [EMPTY.copy()]
+        elif isinstance(p, str):
+            norm.append({"title": p, "description": "", "url": ""})
+        else:
+            norm.append({"title": "", "description": "", "url": ""})
+    profile["projects"] = norm
+    return norm
 
-def _clean(rows: List[Dict[str, str]]) -> List[Dict[str, str]]:
-    """
-    Clean and filter out empty project entries.
+def _open_link(url: str):
+    if url and url.strip():
+        st.markdown(f"[🔗 Open link]({url.strip()})")
 
-    Args:
-        rows (List[Dict[str, str]]): The list of project items.
+def fetch_project_metadata(url: str, timeout: int = 8) -> Dict[str, Optional[str]]:
+    u = (url or "").strip()
+    if not u:
+        return {}
 
-    Returns:
-        List[Dict[str, str]]: A cleaned list with at least one non-empty entry.
-    """
-    out = []
-    for r in rows:
-        item = {k: (r.get(k) or "").strip() for k in COLS}
-        if any(item.values()):
-            out.append(item)
-    return out or [EMPTY.copy()]
+    m = GITHUB_RE.match(u)
+    if m:
+        owner, repo = m.group(1), m.group(2).rstrip(".git")
+        r = requests.get(f"https://api.github.com/repos/{owner}/{repo}", timeout=timeout)
+        r.raise_for_status()
+        j = r.json()
+        return {
+            "title": j.get("name"),
+            "description": j.get("description"),
+            "homepage": j.get("homepage"),
+            "url": j.get("html_url") or u,
+        }
 
-def render(profile: dict) -> dict:
-    """
-    Render the 'Projects' tab for the Streamlit app.
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; Streamlit-Fetch/1.0)"}
+    r = requests.get(u, timeout=timeout, headers=headers)
+    r.raise_for_status()
+    html = r.text
 
-    Args:
-        profile (dict): The current user profile dictionary.
+    def _og(prop: str) -> Optional[str]:
+        m2 = re.search(
+            rf'<meta[^>]+property=["\']og:{prop}["\'][^>]+content=["\']([^"\']+)["\']',
+            html,
+            re.I,
+        )
+        return m2.group(1).strip() if m2 else None
 
-    Returns:
-        dict: Updated profile with the cleaned projects section.
-    """
+    return {
+        "title": _og("title"),
+        "description": _og("description"),
+        "homepage": _og("url"),
+        "url": u,
+    }
+
+def _render_item(idx: int, item: Dict[str, Any]) -> Dict[str, Any]:
+    title_display = item.get("title") or "Untitled"
+    with st.expander(f"Project #{idx+1}: {title_display}", expanded=False):
+        c_top = st.columns([3, 2, 1.4, 1.4, 1.4])
+        title = c_top[0].text_input("Title", value=item.get("title", ""), key=f"p_title_{idx}")
+        url_val = c_top[1].text_input(
+            "URL",
+            value=item.get("url", ""),
+            key=f"p_url_{idx}",
+            placeholder="https://github.com/user/repo or any link",
+        )
+
+        if c_top[2].button("🗑️ Delete", key=f"p_del_{idx}"):
+            st.session_state[f"p_action_{idx}"] = "delete"
+        if c_top[3].button("⬆️ Up", key=f"p_up_{idx}"):
+            st.session_state[f"p_action_{idx}"] = "up"
+        if c_top[4].button("⬇️ Down", key=f"p_down_{idx}"):
+            st.session_state[f"p_action_{idx}"] = "down"
+
+        _open_link(url_val)
+
+        desc = st.text_area(
+            "Description",
+            value=item.get("description", ""),
+            key=f"p_desc_{idx}",
+            height=140,
+        )
+
+        c_meta = st.columns([1.8, 2.2, 3])
+        overwrite = c_meta[0].checkbox(
+            "Overwrite empty only",
+            value=True,
+            key=f"p_overwrite_{idx}",
+        )
+        if c_meta[1].button("↺ Autofill from URL", key=f"p_autofill_{idx}"):
+            try:
+                meta = fetch_project_metadata(url_val)
+                if meta:
+                    mt = (meta.get("title") or "").strip()
+                    md = (meta.get("description") or "").strip()
+                    mu = (meta.get("url") or url_val).strip()
+
+                    if mt and ((overwrite and not title) or (not overwrite)):
+                        st.session_state[f"p_title_{idx}"] = mt
+                        title = mt
+                    if md and ((overwrite and not desc) or (not overwrite)):
+                        st.session_state[f"p_desc_{idx}"] = md
+                        desc = md
+                    if mu:
+                        st.session_state[f"p_url_{idx}"] = mu
+                        url_val = mu
+
+                    st.success("Metadata fetched.")
+                else:
+                    st.info("No metadata found.")
+            except Exception as e:
+                st.error(f"Fetch failed: {e}")
+        c_meta[2].markdown("Tip: GitHub repos auto-fill name/description.")
+
+        return {
+            "title": title,
+            "description": desc,
+            "url": url_val,
+        }
+    return item
+
+def render(profile: Dict[str, Any]) -> Dict[str, Any]:
     st.subheader("Projects")
 
-    rev = st.session_state.get("profile_rev", 0)
-    if STATE_KEY not in st.session_state:
-        st.session_state[STATE_KEY] = _coerce_in(profile.get("projects"))
+    projects = _ensure_projects(profile)
 
-    items: List[Dict[str, str]] = st.session_state[STATE_KEY]
+    c_bar = st.columns([1.5, 4, 2])
+    if c_bar[0].button("➕ Add project", key="p_add"):
+        projects.append({"title": "", "description": "", "url": ""})
+        st.rerun()
 
-    top = st.columns([1, 1, 6])
-    with top[0]:
-        if st.button("+ Add Project", key=f"proj_add_{rev}"):
-            items.append(EMPTY.copy())
-    with top[1]:
-        if st.button("\u274C Clear All", key=f"proj_clear_{rev}"):
-            items.clear()
-            items.append(EMPTY.copy())
+    c_bar[1].write("")
+    c_bar[2].write(f"Total: **{len(projects)}**")
 
-    for i, row in enumerate(list(items)):
-        with st.container(border=True):
-            st.markdown(f"**Project #{i + 1}**")
-            c1, c2 = st.columns(2)
-            with c1:
-                title = st.text_input(
-                    "Title",
-                    value=row.get("title", ""),
-                    key=f"proj_title_{rev}_{i}",
-                    placeholder="e.g., DeepClone",
-                )
-                url = st.text_input(
-                    "URL",
-                    value=row.get("url", ""),
-                    key=f"proj_url_{rev}_{i}",
-                    placeholder="https://github.com/...",
-                )
-            with c2:
-                desc = st.text_area(
-                    "Description",
-                    value=row.get("desc", ""),
-                    key=f"proj_desc_{rev}_{i}",
-                    height=90,
-                    placeholder="What it does / your role",
-                )
+    for idx in range(len(projects)):
+        item = projects[idx]
+        updated = _render_item(idx, item)
+        projects[idx] = updated
 
-            items[i] = {
-                "title": title.strip(),
-                "desc": desc.strip(),
-                "url": url.strip(),
-            }
+        act_key = f"p_action_{idx}"
+        action = st.session_state.get(act_key)
+        if action:
+            if action == "delete":
+                del projects[idx]
+                st.session_state.pop(act_key, None)
+                st.rerun()
+            elif action == "up" and idx > 0:
+                projects[idx - 1], projects[idx] = projects[idx], projects[idx - 1]
+                st.session_state.pop(act_key, None)
+                st.rerun()
+            elif action == "down" and idx < len(projects) - 1:
+                projects[idx + 1], projects[idx] = projects[idx], projects[idx + 1]
+                st.session_state.pop(act_key, None)
+                st.rerun()
+            else:
+                st.session_state.pop(act_key, None)
 
-            cc = st.columns([1, 1, 1, 6])
-            with cc[0]:
-                if st.button("\u2B06 Move up", key=f"proj_up_{rev}_{i}") and i > 0:
-                    items[i - 1], items[i] = items[i], items[i - 1]
-            with cc[1]:
-                if st.button("\u2B07 Move down", key=f"proj_down_{rev}_{i}") and i < len(items) - 1:
-                    items[i + 1], items[i] = items[i], items[i + 1]
-            with cc[2]:
-                if st.button("\u274C Delete", key=f"proj_del_{rev}_{i}"):
-                    items.pop(i)
-                    st.experimental_rerun()
-
-    profile["projects"] = _clean(items)
-
-    with st.expander("Preview (JSON-like)", expanded=False):
-        st.write(profile["projects"])
-
+    profile["projects"] = projects
     return profile
 
-# --- Projects ---------------------------------------------------------------
-def render_projects_section():
-    st.header("Projects")
+def render_projects_section(*args, **kwargs):  # توافق قديم إن احتجته
+    return render(*args, **kwargs)
 
-    _ensure_list("projects", [])
-    colA, colB = st.columns([1,1], vertical_alignment="center")
-
-    if colA.button("Add Project", key="prj_add", use_container_width=True):
-        st.session_state.projects.append({"title":"", "desc":"", "url":""})
-
-    if colB.button("Clear All", key="prj_clear_all", type="secondary", use_container_width=True):
-        st.session_state.projects.clear()
-
-
-    for i, it in enumerate(st.session_state.projects):
-        with st.container(border=True):
-            st.markdown(f"**Project #{i+1}**")
-            c1, c2 = st.columns([1,1])
-            it["title"] = c1.text_input("Title", value=it.get("title",""), key=f"prj_title_{i}")
-            it["desc"]  = c2.text_area("Description", value=it.get("desc",""), key=f"prj_desc_{i}")
-            it["url"]   = st.text_input("URL", value=it.get("url",""), key=f"prj_url_{i}", placeholder="https://github.com/...")
-
-            b1, b2, b3 = st.columns([1,1,1])
-            if b1.button("↑ Move up",   key=f"prj_up_{i}", use_container_width=True) and i>0:
-                st.session_state.projects[i-1], st.session_state.projects[i] = st.session_state.projects[i], st.session_state.projects[i-1]
-                st.rerun()
-            if b2.button("↓ Move down", key=f"prj_dn_{i}", use_container_width=True) and i<len(st.session_state.projects)-1:
-                st.session_state.projects[i+1], st.session_state.projects[i] = st.session_state.projects[i], st.session_state.projects[i+1]
-                st.rerun()
-            if b3.button("✖ Delete",    key=f"prj_del_{i}", use_container_width=True):
-                st.session_state.projects.pop(i)
-                st.rerun()
-
-    with st.expander("Preview (JSON-like)", expanded=False):
-        st.code(st.session_state.projects, language="json")
-
-    # ترجع القائمة بصيغة الـAPI مباشرة
-    return [{"title": p["title"].strip(),
-             "desc":  p["desc"].strip(),
-             "url":   (p["url"].strip() or None)} for p in st.session_state.projects]
+__all__ = ["render", "render_projects_section"]

@@ -1,45 +1,21 @@
 from __future__ import annotations
-
+from typing import Dict, Any, List
 import streamlit as st
 
-def render(profile: dict) -> dict:
-    """
-    Render the 'Key Skills' tab in the Streamlit app.
+def render(profile: Dict[str, Any]) -> Dict[str, Any]:
+    st.subheader("Skills")
 
-    Args:
-        profile (dict): The current user profile dictionary.
+    skills: List[str] = []
+    val = profile.get("skills", [])
+    if isinstance(val, list):
+        skills = [str(x) for x in val]
 
-    Returns:
-        dict: Updated profile with a list of skills.
-    """
-    st.subheader("Key Skills")
-
-    rev = st.session_state.get("profile_rev", 0)
-
-    skills_list = profile.get("skills") or []
-    skills_text = "\n".join(skills_list)
-
-    skills_text = st.text_area(
-        "List your main skills (one per line)",
-        value=skills_text,
+    txt = st.text_area(
+        "One skill per line",
+        value="\n".join(skills),
         height=140,
-        placeholder="e.g., FastAPI\nStreamlit\nPostgreSQL\nDocker\nGitHub Actions",
-        help="Each non-empty line will be saved as a separate skill.",
-        key=f"skills_text_{rev}",
+        placeholder="Python\nFastAPI\nPostgreSQL\nStreamlit",
     )
 
-    c1, c2, _ = st.columns([1, 1, 6])
-    with c1:
-        if st.button("\u2714 Save skills", key=f"skills_save_{rev}"):
-            new_skills = [ln.strip() for ln in skills_text.splitlines() if ln.strip()]
-            profile["skills"] = new_skills
-            st.success("Skills updated.")
-    with c2:
-        if st.button("\u274C Clear", key=f"skills_clear_{rev}"):
-            profile["skills"] = []
-            st.experimental_rerun()
-
-    with st.expander("Preview (list)", expanded=False):
-        st.write(profile.get("skills") or [])
-
+    profile["skills"] = [line.strip() for line in (txt or "").splitlines() if line.strip()]
     return profile

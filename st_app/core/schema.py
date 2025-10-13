@@ -1,103 +1,101 @@
+# st_app/core/profile_schema.py
 from __future__ import annotations
-import copy
-import json
 from typing import Any, Dict, List
+import re
+from copy import deepcopy
 
-DEFAULT_PROFILE: Dict[str, Any] = {
-    "header": {"name": "", "title": ""},
-    "contact": {"email": "", "phone": "", "website": "", "github": "", "linkedin": "", "location": ""},
-    "skills": [],
-    "languages": [],
-    "projects": [],
-    "education": [],
-    "summary": "",
+# ===== UI schema (الهيكل المعتمد داخل الواجهة) =====
+DEFAULT_PROFILE_UI: Dict[str, Any] = {
+    "header":   {"name": "", "role": ""},
+    "contact":  {"email": "", "phone": "", "website": "", "github": "", "linkedin": "", "location": ""},
+    "summary":  "",                 # UI: نص متعدد الأسطر
+    "skills":   [],                 # UI: List[str]
+    "languages": [],               # UI: List[{"name","level"}]
+    "projects": [],                # UI: List[{"title","description","url"}]
+    "education": [],               # UI: List[{"title","school","start","end","description","url"}]
+    "avatar":   None,
 }
 
-def _to_str(x: Any) -> str:
-    return "" if x is None else str(x).strip()
-
-def _as_list(x: Any) -> List[Any]:
-    return list(x) if isinstance(x, list) else []
-
-def _normalize_projects(prj: Any) -> List[List[str]]:
-    """
-    Normalize projects into [[title, desc, url], ...].
-    Accepts list of lists/tuples/dicts/scalars.
-    Dict keys supported: title/name, description/desc, url.
-    """
-    out: List[List[str]] = []
-    if not isinstance(prj, list):
-        return out
-
-    for row in prj:
-        title = desc = url = ""
-        if isinstance(row, (list, tuple)):
-            title = _to_str(row[0]) if len(row) > 0 else ""
-            desc  = _to_str(row[1]) if len(row) > 1 else ""
-            url   = _to_str(row[2]) if len(row) > 2 else ""
-        elif isinstance(row, dict):
-            # support both {title, description} and {name, desc}
-            title = _to_str(row.get("title") or row.get("name"))
-            desc  = _to_str(row.get("description") or row.get("desc"))
-            url   = _to_str(row.get("url"))
-        else:
-            title = _to_str(row)
-            desc = url = ""
-        if title or desc or url:
-            out.append([title, desc, url])
-    return out
-
-def _normalize_summary(s: Any) -> str:
-    """
-    Accepts:
-      - str -> trimmed
-      - list -> join stringified items with a space
-      - dict -> compact JSON
-      - other -> ""
-    """
-    if isinstance(s, str):
-        return s.strip()
-    if isinstance(s, list):
-        return " ".join(_to_str(i) for i in s if _to_str(i))
-    if isinstance(s, dict):
-        # compact; ensure non-ASCII preserved if later dumped
-        return json.dumps(s, ensure_ascii=False, separators=(",", ":"))
-    return ""
-
-def ensure_profile_schema(p: dict | None) -> dict:
-    """Normalize incoming 'profile' into our DEFAULT_PROFILE structure."""
-    base = copy.deepcopy(DEFAULT_PROFILE)
-
-    if not isinstance(p, dict):
-        return base
-
-    # Allow nesting like {"profile": {...}}
-    if "profile" in p and isinstance(p["profile"], dict):
-        p = p["profile"]
-
-    # header/contact: merge dicts
-    for k in ("header", "contact"):
-        src = p.get(k)
-        if isinstance(src, dict):
-            # keep only known keys; ignore unknowns silently
-            for kk in base[k].keys():
-                val = src.get(kk)
-                base[k][kk] = _to_str(val) if isinstance(val, (str, int, float)) else base[k][kk]
-
-    # lists (keep only if lists)
-    base["skills"] = _as_list(p.get("skills"))
-    base["languages"] = _as_list(p.get("languages"))
-    base["education"] = _as_list(p.get("education"))
-
-    # projects
-    base["projects"] = _normalize_projects(p.get("projects"))
+def ensure_ui_shape(p: Dict[str, Any]) -> Dict[str, Any]:
+    """يطبّع الملف ليتوافق تمامًا مع UI schema."""
+    out = deepcopy(DEFAULT_PROFILE_UI)
+    p = p or {}
+    # header + contact
+    out["header"].update(p.get("header") or {})
+    out["contact"].update(p.get("contact") or {})
 
     # summary
-    base["summary"] = _normalize_summary(p.get("summary"))
+    summ = p.get("summary", "")
+    if isinstance(summ, list):
+        summ = "\n".join([s for s in summ if isinstance(s, str)])
+    out["summary"] = summ if isinstance(summ, str) else ""
 
-    # ? «Õ ›Ÿ »‹ photo_b64 ≈‰ ÊıÃœ
-    if isinstance(p.get("photo_b64"), str):
-        base["photo_b64"] = p["photo_b64"]
+    # skills
+    skills = p.get("skills", [])
+    if isinstance(skills, list):
+        out["skills"] = [str(s) for s in skills]
+    else:
+        out["skills"] = []
 
-    return base
+    # languages: يقبل List[str] أو List[dict] ويحوّله لـ List[dict]
+    langs = p.get("languages", [])
+    ui_langs: List[Dict[str, str]] = []
+    if isinstance(langs, list):
+        for x in langs:
+            if isinstance(x, dict):
+                ui_langs.append({"name": (x.get("name") or "").strip(),
+                                 "level": (x.get("level") or "").strip()})
+            else:
+                parts = [t.strip() for t in re.split(r"[—\-|]", str(x), maxsplit=1)]
+                ui_langs.append({"name": parts[0] if parts else "", "level": parts[1] if len(parts) > 1 else ""})
+    out["languages"] = ui_langs
 
+    # projects: طبّع المفاتيح
+    proj = p.get("projects", [])
+    ui_proj: List[Dict[str, str]] = []
+    if isinstance(proj, list):
+        for it in proj:
+            if isinstance(it, dict):
+                ui_proj.append({
+                    "title":       (it.get("title") or "").strip(),
+                    "description": (it.get("description") or it.get("desc") or "").strip(),
+                    "url":         (it.get("url") or it.get("link") or "").strip(),
+                })
+    out["projects"] = ui_proj
+
+    # education: degree/details ↦ title/description
+    edu = p.get("education", [])
+    ui_edu: List[Dict[str, str]] = []
+    if isinstance(edu, list):
+        for e in edu:
+            if isinstance(e, dict):
+                ui_edu.append({
+                    "title":       (e.get("title") or e.get("degree") or "").strip(),
+                    "school":      (e.get("school") or "").strip(),
+                    "start":       (e.get("start") or "").strip(),
+                    "end":         (e.get("end") or "").strip(),
+                    "description": (e.get("description") or e.get("details") or "").strip(),
+                    "url":         (e.get("url") or e.get("link") or "").strip(),
+                })
+    out["education"] = ui_edu
+
+    out["avatar"] = p.get("avatar", None)
+    return out
+
+def ui_to_api(p: Dict[str, Any]) -> Dict[str, Any]:
+    """يحّول من UI schema إلى شكل الـAPI."""
+    p = ensure_ui_shape(p)
+    api = deepcopy(p)
+
+    # summary: str → List[str]
+    api["summary"] = [line.strip() for line in (p["summary"] or "").splitlines() if line.strip()]
+
+    # languages: List[dict] → List[str]
+    lang_lines: List[str] = []
+    for x in p["languages"]:
+        name  = (x.get("name") or "").strip()
+        level = (x.get("level") or "").strip()
+        lang_lines.append(f"{name} — {level}".strip(" —"))
+    api["languages"] = lang_lines
+
+    return api

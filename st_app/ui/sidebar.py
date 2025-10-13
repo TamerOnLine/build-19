@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+# --- fix imports so "st_app.*" works when running from st_app/ ---
+import sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]   # مجلد المشروع (أبو st_app)
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
 import json
 import base64
 import re
