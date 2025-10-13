@@ -131,4 +131,4 @@ MIT License © 2025 — [TamerOnLine](https://github.com/TamerOnLine)
 **Software Developer & AI Tool Builder**  
 Focused on **FastAPI • Streamlit • PostgreSQL • ReportLab**
 
-🌐 [Website](https://tamer.dev) │ [GitHub](https://github.com/TamerOnLine) │ [LinkedIn](https://linkedin.com/in/tameronline)
+🌐 [Website](https://tameronline.com) │ [GitHub](https://github.com/TamerOnLine) │ [LinkedIn](https://linkedin.com/in/tameronline)
